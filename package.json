@@ -1,6 +1,6 @@
 {
   "name": "attestload",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Sign and verify agent skill or MCP directories with file manifests, SBOM metadata, provenance and configurable signer policies.",
   "type": "module",
   "license": "Apache-2.0",

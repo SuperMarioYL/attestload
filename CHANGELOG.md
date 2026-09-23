@@ -4,6 +4,28 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-09-24
+
+A digest-coverage + SBOM-accuracy release. Two correctness fixes, each
+reproduced on the shipped v0.13.0 build and pinned by a regression test. No
+attestation format change — existing attestations verify unchanged.
+
+### Fixed
+- **Nested `.attestload` directories are now covered by the attested digest.**
+  The directory walker blanket-skipped any directory *named* `.attestload` at
+  any depth, so content under e.g. `scripts/.attestload/` was silently outside
+  the signed roll-up: a file planted or tampered there after signing still
+  verified VERIFIED. Only the artifact-root `.attestload/` (the bundle's home)
+  is environment; nested ones are ordinary content and are attested. The
+  directory-level twin of the v0.2.0 file-basename coverage hole.
+- **`parseRequirements` no longer mangles PEP 508 direct references and VCS
+  URLs into garbage SBOM entries.** `git+https://github.com/...@main` produced
+  a package named `git` whose "version" was the URL tail, and
+  `pip @ https://...whl` produced version `@` — both cryptographically
+  attested. A `name @ specifier` direct reference now keeps its name with an
+  empty version and a declaration-addressed digest; a bare URL with no honest
+  package name is skipped rather than fabricated.
+
 ## [0.13.0] - 2026-09-08
 
 An SBOM-accuracy + version-truthfulness release. Three correctness fixes, each
