@@ -305,6 +305,30 @@ function parseRequirements(raw: string): SbomPackage[] {
     // ([A-Za-z0-9._-]+), forcing the regex to backtrack the greedy name and steal
     // its last char as a fake "version" (`requests` -> name "request" version "s").
     const noMarkers = (trimmed.split(";")[0] ?? "").trim();
+    // PEP 508 direct references / VCS requirements (`pip @ https://...whl`,
+    // `git+https://github.com/...@main`). The generic regex below would turn
+    // these into garbage — a bare URL line's first token ("git") became a
+    // package name with the URL tail as its "version", and a direct
+    // reference's "@" leaked into the version field — and that garbage is
+    // cryptographically attested. When a URL is present: a `name @ specifier`
+    // shape keeps the dependency NAMED with an empty version and a
+    // declaration-addressed digest (the pattern parseYarnLock uses for
+    // integrity-less entries); a line with no honest package name (bare VCS
+    // URL) is skipped rather than fabricating a package.
+    if (noMarkers.includes("://")) {
+      const direct = /^([A-Za-z0-9._-]+)\s*@\s*(\S.*)$/.exec(noMarkers);
+      const name = direct?.[1];
+      const specifier = direct?.[2];
+      if (name && specifier) {
+        out.push({
+          name,
+          version: "",
+          license: "",
+          digest: sha256Hex(specifier),
+        });
+      }
+      continue;
+    }
     const m = /^([A-Za-z0-9._-]+)(\[[^\]]*\])?\s*([=<>!~]=?)?\s*([^,;#\s]+)?/.exec(noMarkers);
     if (!m || !m[1]) continue;
     out.push({

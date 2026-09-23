@@ -16,7 +16,7 @@ import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { buildFileManifest } from "../src/manifest.js";
+import { buildFileManifest, sha256Hex } from "../src/manifest.js";
 import { deriveSbom, detectSbomStrategy, sbomFromLockfile } from "../src/sbom.js";
 
 let tmp: string;
@@ -288,5 +288,56 @@ packages:
     const core = sbom.packages.find((p) => p.name === "@babel/core");
     expect(core).toBeDefined();
     expect(core!.version).toBe("7.29.7");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.14.0 fix — PEP 508 direct references / VCS URLs no longer mangle the
+// signed SBOM: a `name @ specifier` direct reference keeps its name with an
+// empty version and a declaration-addressed digest; a bare URL line with no
+// honest package name is skipped instead of fabricating a package.
+// ---------------------------------------------------------------------------
+describe("v0.14.0: requirements.txt direct references / VCS URLs", () => {
+  it("a `name @ url` direct reference is named with an empty version, no URL garbage", async () => {
+    await fs.writeFile(
+      path.join(tmp, "requirements.txt"),
+      [
+        "mcp==1.2.0",
+        "pip @ https://files.pythonhosted.org/packages/x/pip-24.0-py3-none-any.whl",
+        "",
+      ].join("\n"),
+    );
+    const sbom = await sbomFromLockfile(tmp, "requirements.txt");
+    const mcp = sbom.packages.find((p) => p.name === "mcp");
+    const pip = sbom.packages.find((p) => p.name === "pip");
+    // pinned deps parse exactly as the v0.13.0 fix left them
+    expect(mcp).toBeDefined();
+    expect(mcp!.version).toBe("1.2.0");
+    // the direct reference keeps its NAME, drops the fake version
+    expect(pip).toBeDefined();
+    expect(pip!.version).toBe("");
+    expect(pip!.version).not.toContain("://");
+    expect(pip!.digest).not.toBe(sha256Hex(""));
+  });
+
+  it("a bare VCS URL with no honest package name is skipped, not fabricated", async () => {
+    await fs.writeFile(
+      path.join(tmp, "requirements.txt"),
+      [
+        "mcp==1.2.0",
+        "git+https://github.com/modelcontextprotocol/servers@main",
+        "",
+      ].join("\n"),
+    );
+    const sbom = await sbomFromLockfile(tmp, "requirements.txt");
+    // no package named "git" (the truncated first token of the URL line)
+    expect(sbom.packages.some((p) => p.name === "git")).toBe(false);
+    // no package carries URL garbage in any field
+    for (const p of sbom.packages) {
+      expect(p.version).not.toContain("://");
+      expect(p.name).not.toContain("://");
+    }
+    // the honestly-pinnable dep is unaffected
+    expect(sbom.packages.some((p) => p.name === "mcp" && p.version === "1.2.0")).toBe(true);
   });
 });
