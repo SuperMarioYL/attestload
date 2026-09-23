@@ -22,10 +22,22 @@ import * as path from "node:path";
 
 import { FileEntrySchema, type FileEntry } from "./types.js";
 
-/** Directory names never walked into — they are environment, not artifact. */
+/** Directory names that are environment, not artifact, at ANY depth. */
 const IGNORED_DIRS = new Set<string>([
   "node_modules",
   ".git",
+]);
+
+/**
+ * Directory names that are environment only at the ARTIFACT ROOT: the root
+ * `.attestload/` is where the on-disk bundle lives, so it is not part of the
+ * attested content. A `.attestload` directory nested deeper is an ordinary
+ * part of the artifact and MUST be attested — blanket-skipping the name at any
+ * depth left that whole subtree outside the signed digest, so a file planted
+ * or tampered under e.g. `scripts/.attestload/` verified clean (the
+ * directory-level twin of the v0.2.0 file-basename coverage hole).
+ */
+const ROOT_ONLY_IGNORED_DIRS = new Set<string>([
   ".attestload",
 ]);
 
@@ -80,6 +92,9 @@ async function collectFiles(root: string, dir: string): Promise<CollectedEntry[]
       out.push({ abs, kind: "symlink" });
     } else if (entry.isDirectory()) {
       if (IGNORED_DIRS.has(entry.name)) continue;
+      // Root-only ignores apply solely at the artifact root (dir === root):
+      // the root `.attestload/` holds the bundle itself; nested ones are content.
+      if (dir === root && ROOT_ONLY_IGNORED_DIRS.has(entry.name)) continue;
       out.push(...(await collectFiles(root, abs)));
     } else if (entry.isFile()) {
       if (IGNORED_FILES.has(entry.name)) continue;

