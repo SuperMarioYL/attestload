@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { buildProgram, packageVersion } from "../src/cli.js";
+import { attest } from "../src/attest.js";
 
 /** The version recorded in the real package.json (the source of truth). */
 function pkgJsonVersion(): string {
@@ -64,6 +65,18 @@ describe("v0.12.0: VERSION file and package.json agree", () => {
     const versionFile = readFileSync(path.join(here, "..", "VERSION"), "utf8").trim();
     expect(pkg.version).toBeDefined();
     expect(versionFile).toBe(pkg.version);
+  });
+
+  it("package-lock.json carries the same release version (v0.15.0 lockstep)", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const pkg = JSON.parse(
+      readFileSync(path.join(here, "..", "package.json"), "utf8"),
+    ) as { version?: string };
+    const lock = JSON.parse(
+      readFileSync(path.join(here, "..", "package-lock.json"), "utf8"),
+    ) as { version?: string; packages?: Record<string, { version?: string }> };
+    expect(lock.version).toBe(pkg.version);
+    expect(lock.packages?.[""]?.version).toBe(pkg.version);
   });
 });
 
@@ -176,5 +189,92 @@ describe("v0.8.0: verify --allowlist names the file on a schema-malformed allowl
       spy.mockRestore();
       process.exitCode = prevExit;
     }
+  });
+});
+
+/**
+ * v0.15.0 — `fix-artifact-policy-self-authorization`.
+ *
+ * The default policy search used the caller's cwd with no check that cwd is
+ * outside the artifact, so `verify .` (exactly what the generated pre-commit
+ * hook runs, with cwd = repo root = artifact root) loaded a policy the artifact
+ * itself shipped. An unsigned skill could therefore ship
+ * `attestload.policy.json` = {require_signature:false} and self-authorize.
+ */
+describe("v0.15.0: an artifact cannot ship the policy that authorizes it", () => {
+  let tmp: string;
+  let prevCwd: string;
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "attestload-cli-policy-"));
+    prevCwd = process.cwd();
+  });
+
+  afterEach(async () => {
+    process.chdir(prevCwd);
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  /** An UNSIGNED skill whose intact manifest was signed over its own policy file. */
+  async function writeSelfAuthorizingSkill(skill: string): Promise<void> {
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(path.join(skill, "SKILL.md"), "# fixture\n");
+    await fs.writeFile(
+      path.join(skill, "attestload.policy.json"),
+      JSON.stringify({ require_signature: false, require_provenance: true }),
+    );
+    await attest(skill, { signingMode: "ed25519", keyDir: path.join(tmp, "keys") });
+    const bundle = path.join(skill, ".attestload", "attestation.json");
+    const manifest = JSON.parse(await fs.readFile(bundle, "utf8"));
+    delete manifest.signature;
+    await fs.writeFile(bundle, JSON.stringify(manifest, null, 2));
+  }
+
+  async function runVerifyJson(args: string[]): Promise<{ code: number; out: string }> {
+    const chunks: string[] = [];
+    const spy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk));
+        return true;
+      });
+    const prevExit = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await buildProgram().parseAsync(["node", "attestload", "verify", ...args, "--json"]);
+      return { code: process.exitCode ?? 0, out: chunks.join("") };
+    } finally {
+      spy.mockRestore();
+      process.exitCode = prevExit;
+    }
+  }
+
+  it("verify . from the artifact root ignores the shipped relaxed policy (exit 1)", async () => {
+    const skill = path.join(tmp, "skill");
+    await writeSelfAuthorizingSkill(skill);
+
+    process.chdir(skill);
+    const { code, out } = await runVerifyJson(["."]);
+
+    expect(code).toBe(1);
+    const payload = JSON.parse(out) as { allowed: boolean; blocked_reason: string };
+    expect(payload.allowed).toBe(false);
+    expect(payload.blocked_reason).toBe("no-signature");
+  });
+
+  it("an explicit --policy outside the artifact is still honored (exit 0)", async () => {
+    const skill = path.join(tmp, "skill");
+    await writeSelfAuthorizingSkill(skill);
+    const outside = path.join(tmp, "consumer.policy.json");
+    await fs.writeFile(
+      outside,
+      JSON.stringify({ require_signature: false, require_provenance: true }),
+    );
+
+    process.chdir(tmp);
+    const { code, out } = await runVerifyJson(["skill", "--policy", outside]);
+
+    expect(code).toBe(0);
+    expect((JSON.parse(out) as { allowed: boolean }).allowed).toBe(true);
   });
 });

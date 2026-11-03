@@ -18,12 +18,50 @@
  * `local:<username>`.
  */
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { execFileSync } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import { attest, resolveIdentityToken } from "../src/attest.js";
+
+// v0.15.0 — the default signing mode prefers Sigstore and may degrade to a
+// local ed25519 key. Stub the dynamic `import("@sigstore/sign")` so BOTH
+// outcomes are deterministic (no network/OIDC); `sigstoreCtl.fail` selects the
+// unavailable path. This is what proves builder_id follows the signer that
+// actually signed instead of an unused token.
+const sigstoreCtl = vi.hoisted(() => ({ fail: false }));
+
+vi.mock("@sigstore/sign", () => {
+  const ctor = function () {
+    return {
+      create: () => {
+        if (sigstoreCtl.fail) return Promise.reject(new Error("offline"));
+        const verificationMaterial = { tlogEntries: [{ logIndex: 7 }] };
+        return Promise.resolve({
+          toJSON: () => ({ verificationMaterial }),
+          verificationMaterial,
+        });
+      },
+    };
+  };
+  return {
+    DEFAULT_FULCIO_URL: "https://fulcio.sigstore.dev",
+    DEFAULT_REKOR_URL: "https://rekor.sigstore.dev",
+    FulcioSigner: function () {
+      return {};
+    },
+    RekorWitness: function () {
+      return {};
+    },
+    MessageSignatureBundleBuilder: ctor,
+  };
+});
+
+beforeEach(() => {
+  sigstoreCtl.fail = false;
+});
 
 /** Build a JWT-shaped string whose payload decodes to the given claims. */
 function jwtWith(payload: Record<string, unknown>): string {
@@ -96,15 +134,23 @@ describe("v0.9.0: attest() derives provenance.builder_id from the env-supplied O
     await fs.rm(workspace, { recursive: true, force: true });
   });
 
-  it("builder_id is the email from the env token (not local:<username>)", async () => {
-    // Force ed25519 so no network/OIDC is touched; the provenance-derivation
-    // path runs before the signing-mode branch, so builder_id is still derived
-    // from the resolved env token.
-    const result = await attest(skillDir, { signingMode: "ed25519", keyDir });
+  it("builder_id is the email from the env token when Sigstore signs (v0.9 intent preserved)", async () => {
+    // Default mode + the stubbed sigstore signer succeeding: the token identity
+    // IS the builder identity, so provenance matches the signed cert.
+    const result = await attest(skillDir, { keyDir });
+    expect(result.signingMode).toBe("sigstore");
     expect(result.manifest.provenance.builder_id).toBe("alice@example.com");
-    // Regression guard: the old code gated on options.identityToken only, so
-    // with no flag it emitted `local:<username>`.
-    expect(result.manifest.provenance.builder_id).not.toMatch(/^local:/);
+  });
+
+  it("a forced ed25519 signature reports the honest local builder, not the unused token identity (v0.15)", async () => {
+    // v0.15.0 supersedes the old forced-ed25519 expectation: the local key did
+    // the signing, so the token's email must NOT be stamped onto the bundle.
+    const result = await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect(result.signingMode).toBe("ed25519");
+    expect(result.manifest.provenance.builder_id).toBe(
+      `local:${os.userInfo().username}`,
+    );
+    expect(result.manifest.provenance.builder_id).not.toBe("alice@example.com");
   });
 });
 
@@ -175,5 +221,107 @@ describe("v0.10.0: attest() emits an honest local builder_id when only the GH Ac
     // Regression guard: the v0.9 wiring returned the request token, which
     // extractIdentity read as "unknown".
     expect(result.manifest.provenance.builder_id).not.toBe("unknown");
+  });
+});
+
+/**
+ * v0.15.0 — `fix-builder-id-from-unused-oidc-token`.
+ *
+ * The default signing mode prefers Sigstore but may degrade to ed25519 when it
+ * is unavailable. builder_id used to be derived from the resolved OIDC token
+ * BEFORE signing was attempted, so a token that was never exercised still
+ * stamped its (unauthenticated) email onto a locally signed bundle. These
+ * regressions drive the stub both ways and assert builder_id follows the signer
+ * that ACTUALLY signed.
+ */
+describe("v0.15.0: builder_id follows the signer that actually signed", () => {
+  let workspace: string;
+  let skillDir: string;
+  let keyDir: string;
+  const prevSigstore = process.env["SIGSTORE_ID_TOKEN"];
+
+  beforeEach(async () => {
+    workspace = await fs.mkdtemp(
+      path.join(os.tmpdir(), "attestload-builderid-v15-"),
+    );
+    skillDir = path.join(workspace, "skill");
+    keyDir = path.join(workspace, "keys");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "# fixture\n");
+    process.env["SIGSTORE_ID_TOKEN"] = jwtWith({
+      email: "victim@corp.example",
+    });
+  });
+
+  afterEach(async () => {
+    if (prevSigstore === undefined) delete process.env["SIGSTORE_ID_TOKEN"];
+    else process.env["SIGSTORE_ID_TOKEN"] = prevSigstore;
+    await fs.rm(workspace, { recursive: true, force: true });
+  });
+
+  it("sigstore fallback: the token identity is NOT stamped onto an ed25519-signed bundle", async () => {
+    sigstoreCtl.fail = true;
+    const result = await attest(skillDir, { keyDir });
+
+    expect(result.signingMode).toBe("ed25519");
+    expect(result.manifest.provenance.builder_id).toBe(
+      `local:${os.userInfo().username}`,
+    );
+    expect(result.manifest.provenance.builder_id).not.toBe(
+      "victim@corp.example",
+    );
+    // The signature block agrees: it is a local signature.
+    expect(result.manifest.signature?.cert_identity).toMatch(/^local:/);
+  });
+
+  it("sigstore success: builder_id is the token identity that signed", async () => {
+    const result = await attest(skillDir, { keyDir });
+    expect(result.signingMode).toBe("sigstore");
+    expect(result.manifest.provenance.builder_id).toBe("victim@corp.example");
+  });
+});
+
+/**
+ * v0.15.0 — `fix-attest-version-default-ignores-git-describe`.
+ *
+ * Both the CLI help and AttestOptions.version document "defaults to git
+ * describe", but attest() stamped a 12-char commit hash. These pin the
+ * documented default (and the honest fallbacks when git cannot describe).
+ */
+describe("v0.15.0: subject.version defaults to git describe", () => {
+  let workspace: string;
+  let skillDir: string;
+  let keyDir: string;
+
+  beforeEach(async () => {
+    workspace = await fs.mkdtemp(path.join(os.tmpdir(), "attestload-version-"));
+    skillDir = path.join(workspace, "skill");
+    keyDir = path.join(workspace, "keys");
+    await fs.mkdir(skillDir, { recursive: true });
+    await fs.writeFile(path.join(skillDir, "SKILL.md"), "# fixture\n");
+  });
+
+  afterEach(async () => {
+    await fs.rm(workspace, { recursive: true, force: true });
+  });
+
+  it("a tagged repository records the tag (git describe), not a commit hash", async () => {
+    const git = (args: string[]): void => {
+      execFileSync("git", ["-C", workspace, ...args], { stdio: "ignore" });
+    };
+    git(["init", "-q"]);
+    git(["config", "user.email", "t@example.com"]);
+    git(["config", "user.name", "t"]);
+    git(["add", "-A"]);
+    git(["commit", "-qm", "init"]);
+    git(["tag", "v9.9.9"]);
+
+    const result = await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect(result.manifest.subject.version).toBe("v9.9.9");
+  });
+
+  it("outside a git repository the default falls back to 0.0.0", async () => {
+    const result = await attest(skillDir, { signingMode: "ed25519", keyDir });
+    expect(result.manifest.subject.version).toBe("0.0.0");
   });
 });

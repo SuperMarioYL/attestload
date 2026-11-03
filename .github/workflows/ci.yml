@@ -45,6 +45,16 @@ jobs:
             echo "Bump both version sources together so they track the release tag."
             exit 1
           fi
+          # package-lock.json is a third version surface: both root fields must
+          # carry the release version. A stale lock stays green under `npm ci`
+          # (dependency ranges still match), so only this guard catches it.
+          LOCK="$(node -p "require('./package-lock.json').version" 2>/dev/null || true)"
+          LOCK_ROOT="$(node -p "require('./package-lock.json').packages[''].version" 2>/dev/null || true)"
+          if [ "$PKG" != "$LOCK" ] || [ "$PKG" != "$LOCK_ROOT" ]; then
+            echo "ERROR: package-lock.json version ($LOCK / $LOCK_ROOT) != package.json ($PKG)."
+            echo "Resync the lockfile root version with the release."
+            exit 1
+          fi
           # Best-effort tag-sync: the latest tag should match package.json too.
           # Skips gracefully when no tag is reachable on a shallow CI clone; the
           # file-vs-file check above is the robust primary guard.

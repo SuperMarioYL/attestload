@@ -19,7 +19,7 @@ import * as path from "node:path";
 
 import { attest } from "../src/attest.js";
 import { checkLoad } from "../src/loader-guard.js";
-import { evaluatePolicy, loadPolicy } from "../src/policy.js";
+import { evaluatePolicy, loadPolicy, loadPolicyForArtifact } from "../src/policy.js";
 import {
   DEFAULT_POLICY,
   PolicySchema,
@@ -484,5 +484,62 @@ describe("v0.8.0 fix: a schema-malformed allowlist (valid JSON, wrong shape) nam
     await expect(
       checkLoad(skill, { policy: USE_ALLOWLIST, allowlistFile: bad }),
     ).rejects.toThrow(/bad-schema\.json/);
+  });
+});
+
+/**
+ * v0.15.0 — `fix-artifact-policy-self-authorization` (owner-level rule).
+ * The default policy search must never read a policy shipped INSIDE the
+ * artifact being verified, and an explicit file remains the consumer's choice.
+ */
+describe("v0.15.0: loadPolicyForArtifact never reads an artifact-owned default policy", () => {
+  let tmp: string;
+  let prevCwd: string;
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "attestload-policy-owner-"));
+    prevCwd = process.cwd();
+  });
+
+  afterEach(async () => {
+    process.chdir(prevCwd);
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  it("falls back to the strict DEFAULT_POLICY when cwd is the artifact root", async () => {
+    const skill = path.join(tmp, "skill");
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(
+      path.join(skill, "attestload.policy.json"),
+      JSON.stringify({ require_signature: false }),
+    );
+
+    process.chdir(skill);
+    expect(await loadPolicyForArtifact(skill)).toEqual(DEFAULT_POLICY);
+  });
+
+  it("still loads the consumer's cwd policy when cwd is outside the artifact", async () => {
+    const skill = path.join(tmp, "skill");
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(
+      path.join(tmp, "attestload.policy.json"),
+      JSON.stringify({ require_signature: false, require_provenance: false }),
+    );
+
+    process.chdir(tmp);
+    const policy = await loadPolicyForArtifact(skill);
+    expect(policy.require_signature).toBe(false);
+    expect(policy.require_provenance).toBe(false);
+  });
+
+  it("honors an explicit file even when it lives inside the artifact (consumer choice)", async () => {
+    const skill = path.join(tmp, "skill");
+    await fs.mkdir(skill, { recursive: true });
+    const explicit = path.join(skill, "attestload.policy.json");
+    await fs.writeFile(explicit, JSON.stringify({ require_signature: false }));
+
+    process.chdir(skill);
+    const policy = await loadPolicyForArtifact(skill, { file: explicit });
+    expect(policy.require_signature).toBe(false);
   });
 });

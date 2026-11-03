@@ -15,9 +15,10 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { promises as fs } from "node:fs";
+import { promises as fs, readFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { attest } from "../src/attest.js";
 import { verify } from "../src/verify.js";
@@ -285,5 +286,23 @@ describe("v0.14.0: nested .attestload directories are covered by the digest", ()
     // .attestload dir remains excluded from both walks.
     await attest(skillDir, { signingMode: "ed25519", keyDir });
     expect((await verify(skillDir)).ok).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// v0.15.0 quality fix — src/types.ts must stay plain UTF-8 text. The control
+// guard used to be written with literal 0x00/0x1f/0x7f bytes, so `file` and
+// grep treated the schema module (which owns every attestation shape) as
+// binary and silently skipped it.
+// ---------------------------------------------------------------------------
+describe("v0.15.0: src/types.ts is plain text (no raw control bytes)", () => {
+  it("contains no C0 control characters other than tab/newline/CR", () => {
+    const here = path.dirname(fileURLToPath(import.meta.url));
+    const source = readFileSync(path.join(here, "..", "src", "types.ts"), "utf8");
+    const offenders = [...source].filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      return code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
+    });
+    expect(offenders).toEqual([]);
   });
 });

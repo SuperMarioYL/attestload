@@ -160,6 +160,20 @@ export async function captureProvenance(
   };
 }
 
+/**
+ * Default subject version: `git describe --tags --always --dirty`, falling
+ * back to the 12-char commit prefix and then "0.0.0" when git is unavailable.
+ * Both the CLI help and {@link AttestOptions.version} promise "git describe",
+ * so a tagged artifact reports its release version instead of a raw hash.
+ */
+async function resolveSubjectVersion(
+  dir: string,
+  provenance: Provenance,
+): Promise<string> {
+  const described = await git(dir, ["describe", "--tags", "--always", "--dirty"]);
+  return described || provenance.source_commit.slice(0, 12) || "0.0.0";
+}
+
 // ---------------------------------------------------------------------------
 // Local ed25519 fallback signer
 // ---------------------------------------------------------------------------
@@ -368,45 +382,50 @@ export async function attest(
   const { sbom, strategy } = await deriveSbom(root, kind, files);
 
   // 4. provenance
-  // Derive builder_id from the SAME OIDC token `trySignSigstore` resolves (flag
-  // OR env), so provenance.builder_id matches the sigstore cert identity
-  // regardless of how the token arrived. Falls back to `local:<username>` only
-  // when NO token is reachable at all (so a real local/ed25519 attestation still
-  // honestly reports a local builder).
-  const resolvedToken = resolveIdentityToken(options.identityToken);
-  const builderId =
-    resolvedToken !== undefined
-      ? extractIdentity(resolvedToken)
-      : `local:${os.userInfo().username}`;
-  const provenance = await captureProvenance(root, builderId);
+  // builder_id must name the identity that ACTUALLY signs. It is therefore
+  // stamped per signing attempt below, not decided up front from a token that
+  // may never be exercised: the default mode can degrade to a local key when
+  // Sigstore is unavailable, and claiming the OIDC email in that case would be
+  // untruthful provenance (the local key signed, not the OIDC identity). The
+  // mode-independent fields (commit, repo, built_at) are captured once.
+  const localBuilderId = `local:${os.userInfo().username}`;
+  const token = resolveIdentityToken(options.identityToken);
+  const tokenBuilderId = token !== undefined ? extractIdentity(token) : undefined;
+  const provenance = await captureProvenance(
+    root,
+    tokenBuilderId ?? localBuilderId,
+  );
+  const defaultVersion = await resolveSubjectVersion(root, provenance);
 
-  // assemble the unsigned body
-  const body = AttestationManifestSchema.parse({
-    schema: MANIFEST_SCHEMA_VERSION,
-    subject: {
-      name: options.name ?? path.basename(root),
-      version: options.version ?? (provenance.source_commit.slice(0, 12) || "0.0.0"),
-      kind,
-      artifact_digest: artifactDigest,
-      sbom_source: strategy.source,
-    },
-    sbom,
-    files,
-    provenance,
-  });
+  const assembleBody = (builderId: string): AttestationManifest =>
+    AttestationManifestSchema.parse({
+      schema: MANIFEST_SCHEMA_VERSION,
+      subject: {
+        name: options.name ?? path.basename(root),
+        version: options.version ?? defaultVersion,
+        kind,
+        artifact_digest: artifactDigest,
+        sbom_source: strategy.source,
+      },
+      sbom,
+      files,
+      provenance: { ...provenance, builder_id: builderId },
+    });
 
   // 5. sign the canonical body
-  const canonical = canonicalize(body);
   const keyDir = options.keyDir ?? path.join(os.homedir(), ".attestload", "keys");
 
+  let body: AttestationManifest;
   let signature: Signature;
   let signingMode: SigningMode;
 
   if (options.signingMode === "ed25519") {
-    signature = await signEd25519(canonical, keyDir);
+    body = assembleBody(localBuilderId);
+    signature = await signEd25519(canonicalize(body), keyDir);
     signingMode = "ed25519";
   } else if (options.signingMode === "sigstore") {
-    const s = await trySignSigstore(canonical, options.identityToken);
+    body = assembleBody(tokenBuilderId ?? localBuilderId);
+    const s = await trySignSigstore(canonicalize(body), options.identityToken);
     if (!s) {
       throw new Error(
         "sigstore signing requested but unavailable (no OIDC token or @sigstore/sign not reachable); " +
@@ -416,12 +435,21 @@ export async function attest(
     signature = s;
     signingMode = "sigstore";
   } else {
-    const s = await trySignSigstore(canonical, options.identityToken);
+    // Prefer Sigstore. The candidate body already carries the OIDC identity it
+    // would be signed under; if signing is unavailable the fallback signature
+    // is a local key, so rebuild the body with the honest local builder_id.
+    const sigstoreBody = assembleBody(tokenBuilderId ?? localBuilderId);
+    const s = await trySignSigstore(
+      canonicalize(sigstoreBody),
+      options.identityToken,
+    );
     if (s) {
+      body = sigstoreBody;
       signature = s;
       signingMode = "sigstore";
     } else {
-      signature = await signEd25519(canonical, keyDir);
+      body = assembleBody(localBuilderId);
+      signature = await signEd25519(canonicalize(body), keyDir);
       signingMode = "ed25519";
     }
   }

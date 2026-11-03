@@ -30,6 +30,7 @@ export {
 } from "./verify.js";
 export {
   loadPolicy,
+  loadPolicyForArtifact,
   parsePolicy,
   evaluatePolicy,
   POLICY_FILENAMES,

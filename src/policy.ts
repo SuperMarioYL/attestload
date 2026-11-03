@@ -117,6 +117,43 @@ export async function loadPolicy(options: {
 }
 
 /**
+ * Load the policy governing verification of `artifactDir` without letting the
+ * artifact authorize itself.
+ *
+ * An explicit `file` is the consumer's choice and is always honored. Otherwise
+ * the default policy is discovered in the CALLER's cwd — but only when that cwd
+ * is outside the artifact. If cwd is the artifact root (exactly what the
+ * generated pre-commit hook does: `attestload verify .` from the repo root) or
+ * any directory inside it, a discovered `attestload.policy.json` belongs to the
+ * downloaded artifact, which could ship `require_signature: false` and
+ * self-authorize. In that case the strict {@link DEFAULT_POLICY} applies; a
+ * consumer who really wants a policy there must pass `--policy` explicitly.
+ */
+export async function loadPolicyForArtifact(
+  artifactDir: string,
+  options: { readonly file?: string } = {},
+): Promise<Policy> {
+  if (options.file) return loadPolicy({ file: options.file });
+  // Resolve symlinks on both sides: a temp dir reached as /var/... on macOS is
+  // really /private/var/..., and comparing the two spellings would wrongly
+  // classify an artifact-root cwd as "outside the artifact".
+  const resolveReal = async (p: string): Promise<string> => {
+    try {
+      return await fs.realpath(p);
+    } catch {
+      return path.resolve(p);
+    }
+  };
+  const cwd = await resolveReal(process.cwd());
+  const root = await resolveReal(artifactDir);
+  const rel = path.relative(root, cwd);
+  const cwdInsideArtifact =
+    rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  if (cwdInsideArtifact) return DEFAULT_POLICY;
+  return loadPolicy({ searchDir: cwd });
+}
+
+/**
  * The cryptographically-BOUND signer identity that `allowed_identities` is
  * matched against.
  *

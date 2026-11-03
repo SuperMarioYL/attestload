@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-11-04
+
+A trust-boundary + provenance-truthfulness release. Two security/honesty fixes,
+one documented-default fix, and two lockstep/hygiene fixes, each reproduced on
+the shipped v0.14.0 tree and pinned by a regression test. No attestation format
+change — existing attestations verify unchanged.
+
+### Fixed
+- **An artifact can no longer ship the policy that authorizes it.**
+  `verify` discovered a default `attestload.policy.json` in the caller's cwd
+  with no check that cwd was outside the artifact. Running `verify .` — exactly
+  what the generated `guard install` pre-commit hook does from the repo root —
+  therefore loaded the artifact's own relaxed policy, so an unsigned skill
+  could ship `{"require_signature": false}` and self-authorize (exit 0,
+  "allowed"). The new `loadPolicyForArtifact` owns the rule: an explicit
+  `--policy`/`policyFile` is always honored, the default search applies only
+  when cwd is outside the artifact, and otherwise the strict default policy
+  applies. Used by both the CLI and `guardLoad`/`checkLoad`.
+- **`provenance.builder_id` now names the signer that actually signed.**
+  It was derived from the resolved OIDC token before signing was attempted, so
+  when the default Sigstore path degraded to the local ed25519 key the bundle
+  still claimed the token's email as its builder — an unauthenticated identity
+  stamped onto a locally signed artifact. The body is now assembled per chosen
+  mode: the token identity is recorded only when Sigstore actually signed;
+  the ed25519 branch always records `local:<user>`.
+- **`subject.version` honors its documented `git describe` default.**
+  The CLI help and `AttestOptions` both promised `git describe`, but `attest`
+  stamped a 12-char commit hash. It now records
+  `git describe --tags --always --dirty`, falling back to the commit prefix and
+  then `0.0.0` when git is unavailable.
+
+### Changed
+- **`package-lock.json` is back in version lockstep.** Both root version fields
+  still read `0.13.0` on the v0.14.0 release (`npm ci` stays green because the
+  dependency ranges match). The lockfile now carries the release version, the
+  CI version-drift guard checks it, and a unit test pins it.
+- **`src/types.ts` is plain UTF-8 text again.** The path control-character
+  guard held literal 0x00/0x1f/0x7f bytes, so `file` reported `data` and grep
+  silently skipped the schema module. The equivalent `\u` escapes are used and
+  a regression pins the file's text encoding.
+
 ## [0.14.0] - 2026-09-24
 
 A digest-coverage + SBOM-accuracy release. Two correctness fixes, each
@@ -322,7 +363,8 @@ unsigned or tampered.
 - Programmatic API (`import { verify, attest, guardLoad } from "attestload"`) for
   embedding the gate in a coding agent's skill-loading path.
 
-[Unreleased]: https://github.com/SuperMarioYL/attestload/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/SuperMarioYL/attestload/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/SuperMarioYL/attestload/compare/v0.14.0...v0.15.0
 [0.5.0]: https://github.com/SuperMarioYL/attestload/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SuperMarioYL/attestload/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/SuperMarioYL/attestload/compare/v0.2.0...v0.3.0

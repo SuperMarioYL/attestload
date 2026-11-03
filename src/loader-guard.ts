@@ -43,7 +43,11 @@
  */
 
 import { verify } from "./verify.js";
-import { evaluatePolicy, loadPolicy, type PolicyDecision } from "./policy.js";
+import {
+  evaluatePolicy,
+  loadPolicyForArtifact,
+  type PolicyDecision,
+} from "./policy.js";
 import { loadAllowlist } from "./index-allowlist.js";
 import { type Allowlist, type Policy } from "./types.js";
 
@@ -76,19 +80,24 @@ export interface GuardOptions {
 
 /** Resolve the effective policy + allowlist from options. */
 async function resolveContext(
+  dir: string,
   options: GuardOptions,
 ): Promise<{ policy: Policy; allowlist: Allowlist | undefined }> {
   // The policy file is NEVER discovered inside the verified artifact dir: a
   // downloaded skill must not ship its own relaxed `attestload.policy.json` and
   // self-authorize (unsigned manifest → relaxed policy → allowed), inverting
-  // the trust boundary. Default search is the consumer's cwd; an explicit
-  // `policyFile` outside the artifact still applies. A malformed or missing
-  // explicit policy — or a malformed default policy in cwd — propagates as an
-  // error rather than silently degrading to the strict default (which would
-  // refuse everything with no signal that the policy file is the cause).
+  // the trust boundary. loadPolicyForArtifact owns that rule: it searches the
+  // caller's cwd only when cwd is outside `dir`, and an explicit `policyFile`
+  // outside the artifact still applies. A malformed or missing explicit policy
+  // — or a malformed default policy in cwd — propagates as an error rather than
+  // silently degrading to the strict default (which would refuse everything
+  // with no signal that the policy file is the cause).
   const policy =
     options.policy ??
-    (await loadPolicy(options.policyFile ? { file: options.policyFile } : {}));
+    (await loadPolicyForArtifact(
+      dir,
+      options.policyFile ? { file: options.policyFile } : {},
+    ));
 
   // A malformed allowlist must fail loudly, symmetrically with the policy load
   // above (loadPolicy is likewise not swallowed here): a missing file is normal
@@ -112,7 +121,7 @@ export async function checkLoad(
   options: GuardOptions = {},
 ): Promise<PolicyDecision> {
   const result = await verify(dir);
-  const { policy, allowlist } = await resolveContext(options);
+  const { policy, allowlist } = await resolveContext(dir, options);
   return evaluatePolicy(result, policy, allowlist);
 }
 
