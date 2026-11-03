@@ -28,7 +28,7 @@ Type "attestload verify ./examples/signed-skill" Sleep 600ms Enter
 Sleep 2.5s
 
 Type "# 3) Verify an UNSIGNED Skill — the gate refuses. exit code 1." Sleep 600ms Enter
-Type "attestload verify ./examples/unsigned-skill; echo \"exit=$?\"" Sleep 600ms Enter
+Type "attestload verify ./examples/unsigned-skill; echo 'exit='$?" Sleep 600ms Enter
 Sleep 3s
 
 Type "# That refusal is the whole pitch: trust becomes a cryptographic fact." Sleep 800ms Enter
