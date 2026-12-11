@@ -137,6 +137,40 @@ function parsePackageLock(raw: string): SbomPackage[] {
   return out;
 }
 
+/**
+ * Split a pnpm `packages:` key into its package name and version.
+ *
+ * Two shapes are in the wild, and the KEY SHAPE (not `lockfileVersion`) decides
+ * which one it is:
+ *  - **legacy** (lockfileVersion 5.x/6.0, pnpm 5-8) — `/<name>/<version>`, e.g.
+ *    `/lodash/4.17.21` or `/@scope/name/1.2.3`, with peers appended after the
+ *    version as `_<peer>@<ver>` (`/@algolia/x/1.5.0_algoliasearch@4.11.0`).
+ *  - **modern** (lockfileVersion 9, pnpm 9) — `<name>@<version>`, e.g.
+ *    `lodash@4.17.21` or `@scope/name@1.2.3`, with peers in `(...)` groups.
+ *
+ * The separator is whichever of `/` or `@` comes first after the package name
+ * (a leading `@scope/` belongs to the name). Splitting on the LAST `@` — what
+ * this used to do — turns every legacy key into a fabricated name like
+ * `lodash/4.17.21`, which then travels into the signed SBOM.
+ */
+function pnpmKeyToNameVersion(key: string): { name: string; version: string } {
+  const trimmed = (key.startsWith("/") ? key.slice(1) : key).replace(
+    /(\([^)]*\))+$/,
+    "",
+  );
+  const afterScope = trimmed.startsWith("@") ? trimmed.indexOf("/") + 1 : 0;
+  const at = trimmed.indexOf("@", afterScope);
+  const slash = trimmed.indexOf("/", afterScope);
+  const legacy = slash !== -1 && (at === -1 || slash < at);
+  const sep = legacy ? slash : at;
+  if (sep <= 0) return { name: trimmed, version: "" };
+  const name = trimmed.slice(0, sep);
+  // The version runs until a peer suffix: `_<peer>@<ver>` (legacy) or `(peer...)`
+  // (modern, already stripped above).
+  const version = trimmed.slice(sep + 1).split("_")[0]?.split("(")[0] ?? "";
+  return { name, version };
+}
+
 /** Parse a `pnpm-lock.yaml` packages section into SBOM entries. */
 function parsePnpmLock(raw: string): SbomPackage[] {
   const doc = parseYaml(raw) as {
@@ -146,15 +180,7 @@ function parsePnpmLock(raw: string): SbomPackage[] {
   if (!doc.packages) return out;
 
   for (const [key, meta] of Object.entries(doc.packages)) {
-    // keys look like "/lodash@4.17.21" or "lodash@4.17.21", optionally with
-    // parenthesized peer-dep suffixes pnpm v9 appends for resolved peers,
-    // e.g. "/foo@1.0.0(bar@2.0.0)". Strip those trailing (...) groups BEFORE
-    // splitting on `@`, otherwise lastIndexOf("@") finds the @ inside a peer
-    // suffix and mangles both name (foo@1.0.0(bar) and version (2.0.0)).
-    const trimmed = (key.startsWith("/") ? key.slice(1) : key).replace(/(\([^)]*\))+$/, "");
-    const at = trimmed.lastIndexOf("@");
-    const name = at > 0 ? trimmed.slice(0, at) : trimmed;
-    const version = at > 0 ? trimmed.slice(at + 1) : "";
+    const { name, version } = pnpmKeyToNameVersion(key);
     out.push({
       name,
       version,

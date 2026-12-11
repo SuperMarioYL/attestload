@@ -5,7 +5,8 @@
  * that travels alongside a Skill / MCP server directory and lets a coding agent
  * decide, before load, whether the code is trustworthy.
  *
- * The on-disk artifact is `attestload.manifest.json`. Its shape is defined by
+ * The on-disk artifact is `<artifact-root>/.attestload/attestation.json`, i.e.
+ * {@link MANIFEST_FILENAME}. Its shape is defined by
  * {@link AttestationManifestSchema}; the other schemas are its sub-objects.
  *
  * Zod is the single source of truth: each TypeScript type is inferred from its
@@ -17,8 +18,13 @@ import { z } from "zod";
 /** Current manifest schema version. Bumped on any breaking shape change. */
 export const MANIFEST_SCHEMA_VERSION = "attestload/v1" as const;
 
-/** Canonical filename of the signed attestation, expected at the dir root. */
-export const MANIFEST_FILENAME = "attestload.manifest.json" as const;
+/**
+ * Canonical path of the signed attestation bundle, relative to the artifact
+ * root. `attest` writes this path and `verify`'s `attestationPath()` reads it;
+ * it is exported so callers resolving the bundle never guess a filename the
+ * tool does not actually produce.
+ */
+export const MANIFEST_FILENAME = ".attestload/attestation.json" as const;
 
 /** A lowercase hex sha256 digest (64 hex chars), optionally `sha256:`-prefixed. */
 export const Sha256Schema = z

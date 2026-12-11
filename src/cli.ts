@@ -167,17 +167,17 @@ async function runVerify(
     );
     return 1;
   }
-  const effectivePolicy = opts.allowlist
+  // An explicit --allowlist-file is itself a request for the allowlist path:
+  // without this, passing the file but not --allowlist left use_allowlist false,
+  // the index was never loaded, and the flag was a silent no-op (the artifact
+  // was refused with a plain no-signature reason and no hint that the index was
+  // ignored). The policy's own use_allowlist is OR-ed in, so an explicit CLI
+  // request wins over a policy that did not enable it.
+  const wantsAllowlist = Boolean(opts.allowlist || opts.allowlistFile);
+  const effectivePolicy = wantsAllowlist
     ? { ...policy, use_allowlist: true }
     : policy;
 
-  // Load the allowlist for the cold-start path. A MISSING file is normal
-  // (loadAllowlist returns an empty index), but a present-but-malformed file must
-  // fail loudly — exactly as an explicit --policy does above. Silently swallowing
-  // it to `undefined` (the old `.catch(() => undefined)`) turned a typo'd
-  // allowlist into "no allowlist", so a consumer's digest-pinned known-good skill
-  // was refused with a misleading `no-signature` reason and no hint that the
-  // allowlist file was the cause. Surface the real error with the file named.
   // Load the allowlist for the cold-start path. A MISSING file is normal
   // (loadAllowlist returns an empty index), but a present-but-malformed file must
   // fail loudly — exactly as an explicit --policy does above. Silently swallowing
@@ -375,7 +375,7 @@ export function buildProgram(): Command {
     .option("--json", "emit machine-readable JSON")
     .option("--policy <file>", "policy file (JSON/YAML); defaults to strict")
     .option("--allowlist", "honor the local verified-skill allowlist (cold-start)")
-    .option("--allowlist-file <file>", "path to the allowlist index")
+    .option("--allowlist-file <file>", "allowlist index to honor (implies --allowlist)")
     .action(async (dir: string, opts) => {
       process.exitCode = await runVerify(dir, opts);
     });

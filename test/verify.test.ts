@@ -246,3 +246,22 @@ describe("v0.7.0: verify reports a refusal (never throws) on an unattestable fil
     expect(verdictOf(result)).toBe("TAMPERED");
   });
 });
+
+/**
+ * v0.16.0 — the exported bundle path must name the file the tool writes.
+ *
+ * `MANIFEST_FILENAME` is re-exported from the public barrel, but it still said
+ * "attestload.manifest.json" — a path nothing reads or writes — while the real
+ * bundle is `.attestload/attestation.json` (ATTESTATION_DIR/ATTESTATION_FILE).
+ * A consumer resolving the constant therefore looked in a file that never
+ * exists. This pins the constant to attestationPath() so they cannot drift.
+ */
+describe("v0.16.0: MANIFEST_FILENAME matches the written bundle path", () => {
+  it("ends with the path attestationPath() resolves", async () => {
+    const { attestationPath } = await import("../src/verify.js");
+    const { MANIFEST_FILENAME } = await import("../src/types.js");
+    const resolved = attestationPath("/artifact").split(path.sep).join("/");
+    expect(resolved.endsWith(MANIFEST_FILENAME)).toBe(true);
+    expect(MANIFEST_FILENAME).toBe(".attestload/attestation.json");
+  });
+});

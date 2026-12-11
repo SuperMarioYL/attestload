@@ -278,3 +278,98 @@ describe("v0.15.0: an artifact cannot ship the policy that authorizes it", () =>
     expect((JSON.parse(out) as { allowed: boolean }).allowed).toBe(true);
   });
 });
+
+/**
+ * v0.16.0 — `verify --allowlist-file` must be honored on its own.
+ *
+ * runVerify enabled the allowlist path only when `--allowlist` was passed, so
+ * `--allowlist-file <index>` (a flag whose purpose is pointing at the index)
+ * silently loaded nothing and the artifact was refused with a plain
+ * "no-signature" reason — a no-op that hid a consumer misconfiguration.
+ */
+describe("v0.16.0: --allowlist-file alone enables the allowlist path", () => {
+  let tmp: string;
+  let prevCwd: string;
+
+  beforeEach(async () => {
+    tmp = await fs.mkdtemp(path.join(os.tmpdir(), "attestload-cli-al-"));
+    prevCwd = process.cwd();
+  });
+
+  afterEach(async () => {
+    process.chdir(prevCwd);
+    await fs.rm(tmp, { recursive: true, force: true });
+  });
+
+  async function writeUnsignedPinnedArtifact(): Promise<{ skill: string; index: string }> {
+    const skill = path.join(tmp, "github-mcp");
+    await fs.mkdir(skill, { recursive: true });
+    await fs.writeFile(path.join(skill, "SKILL.md"), "# github-mcp\n");
+    const result = await attest(skill, {
+      signingMode: "ed25519",
+      keyDir: path.join(tmp, "keys"),
+    });
+    const bundle = path.join(skill, ".attestload", "attestation.json");
+    const manifest = JSON.parse(await fs.readFile(bundle, "utf8"));
+    delete manifest.signature;
+    await fs.writeFile(bundle, JSON.stringify(manifest, null, 2));
+
+    const index = path.join(tmp, "allowlist.json");
+    await fs.writeFile(
+      index,
+      JSON.stringify({
+        schema: "attestload-allowlist/v1",
+        entries: [
+          {
+            name: "github-mcp",
+            artifact_digest: result.manifest.subject.artifact_digest,
+            source_repo: "",
+            added_at: new Date().toISOString(),
+          },
+        ],
+      }),
+    );
+    return { skill, index };
+  }
+
+  async function runVerifyJson(args: string[]): Promise<{ code: number; out: string }> {
+    const chunks: string[] = [];
+    const spy = vi
+      .spyOn(process.stdout, "write")
+      .mockImplementation((chunk: unknown) => {
+        chunks.push(String(chunk));
+        return true;
+      });
+    const prevExit = process.exitCode;
+    process.exitCode = undefined;
+    try {
+      await buildProgram().parseAsync(["node", "attestload", "verify", ...args, "--json"]);
+      return { code: process.exitCode ?? 0, out: chunks.join("") };
+    } finally {
+      spy.mockRestore();
+      process.exitCode = prevExit;
+    }
+  }
+
+  it("authorizes a digest-pinned unsigned artifact without a separate --allowlist", async () => {
+    const { skill, index } = await writeUnsignedPinnedArtifact();
+    process.chdir(tmp);
+
+    const { code, out } = await runVerifyJson([skill, "--allowlist-file", index]);
+
+    expect(code).toBe(0);
+    const payload = JSON.parse(out) as { allowed: boolean; message: string };
+    expect(payload.allowed).toBe(true);
+    expect(payload.message).toContain("allowlisted");
+  });
+
+  it("still refuses the same artifact when no allowlist is requested", async () => {
+    const { skill } = await writeUnsignedPinnedArtifact();
+    process.chdir(tmp);
+
+    const { code, out } = await runVerifyJson([skill]);
+
+    expect(code).toBe(1);
+    expect((JSON.parse(out) as { allowed: boolean }).allowed).toBe(false);
+  });
+});

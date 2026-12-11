@@ -185,31 +185,78 @@ interface LocalKeyPair {
 }
 
 /**
+ * Read a key file, returning `undefined` only when it does not exist.
+ *
+ * `ENOENT` is the one failure that means "no key yet". Any other error
+ * (EACCES, EISDIR, ...) must propagate: treating it as "absent" is what made
+ * the old loader mint and overwrite a keypair over unreadable material.
+ */
+async function readKeyFile(file: string): Promise<string | undefined> {
+  try {
+    return await fs.readFile(file, "utf8");
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw err;
+  }
+}
+
+/**
  * Load (or, on first use, generate) the local ed25519 keypair under
  * `<keyDir>/ed25519.{key,pub}`. The private key never leaves the machine; only
  * the SPKI public key is embedded in the attestation so a verifier can check
  * the detached signature.
+ *
+ * The PRIVATE key file is the single source of truth for this machine's
+ * identity. A new pair is minted only when neither file exists; a present but
+ * unreadable/corrupt private key is an error, never an excuse to overwrite it
+ * (silently rotating the identity would destroy the old private key and break
+ * every consumer that pinned its fingerprint in `allowed_identities`). The
+ * public key file is a cache derived from the private key, so a missing or
+ * stale `.pub` left by an interrupted write heals without rotation.
  */
 export async function loadOrCreateLocalKey(keyDir: string): Promise<LocalKeyPair> {
   const privPath = path.join(keyDir, "ed25519.key");
   const pubPath = path.join(keyDir, "ed25519.pub");
-  try {
-    const privPem = await fs.readFile(privPath, "utf8");
-    const pubPem = await fs.readFile(pubPath, "utf8");
-    return {
-      privateKey: createPrivateKey(privPem),
-      publicKey: createPublicKey(pubPem),
-      publicKeyPem: pubPem,
-    };
-  } catch {
+  const privPem = await readKeyFile(privPath);
+  const pubPem = await readKeyFile(pubPath);
+
+  if (privPem === undefined) {
+    if (pubPem !== undefined) {
+      // Half a keypair: minting here would overwrite a public key whose private
+      // half may still exist elsewhere. Refuse rather than rotate silently.
+      throw new Error(
+        `local signing key ${privPath} is missing while ${pubPath} exists; ` +
+          "refusing to mint a new keypair over it — restore the private key, or remove both files to start a new local identity",
+      );
+    }
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
-    const privPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-    const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+    const newPrivPem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+    const newPubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
     await fs.mkdir(keyDir, { recursive: true });
-    await fs.writeFile(privPath, privPem, { mode: 0o600 });
-    await fs.writeFile(pubPath, pubPem);
-    return { privateKey, publicKey, publicKeyPem: pubPem };
+    await fs.writeFile(privPath, newPrivPem, { mode: 0o600 });
+    await fs.writeFile(pubPath, newPubPem);
+    return { privateKey, publicKey, publicKeyPem: newPubPem };
   }
+
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(privPem);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `local signing key ${privPath} is unreadable (${msg}); refusing to overwrite it — ` +
+        "repair the key, or remove both key files deliberately to mint a new local identity",
+    );
+  }
+  const publicKey = createPublicKey(privateKey);
+  const derivedPem = publicKey.export({ type: "spki", format: "pem" }).toString();
+  if (pubPem !== derivedPem) {
+    // Missing or stale cache file: rewrite it from the private key. The identity
+    // (and therefore its fingerprint) is unchanged.
+    await fs.mkdir(keyDir, { recursive: true });
+    await fs.writeFile(pubPath, derivedPem);
+  }
+  return { privateKey, publicKey, publicKeyPem: derivedPem };
 }
 
 /** Produce a detached ed25519 signature block over `body`. */

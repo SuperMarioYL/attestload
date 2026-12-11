@@ -4,6 +4,47 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.16.0] - 2026-12-12
+
+A correctness release in code paths no prior release touched: local key-material
+lifecycle, legacy pnpm lockfile parsing, CLI flag wiring, and one public
+constant. Each defect was reproduced on the shipped v0.15.0 tree and is pinned
+by a regression test. No attestation format change — existing attestations
+verify unchanged.
+
+### Fixed
+- **A corrupt or part-written local signing key can no longer be silently
+  replaced.** `loadOrCreateLocalKey` wrapped both key-file reads and their
+  parse in one `catch` that minted a fresh keypair and overwrote
+  `ed25519.key`/`ed25519.pub`. A truncated PEM, a permissions error, or the
+  partial state left by an interrupted two-file write therefore destroyed the
+  existing private key and rotated the machine's signing identity with no
+  warning — and a mismatched `.key`/`.pub` pair produced attestations that could
+  never verify. The private key is now the single source of truth: a pair is
+  minted only when neither file exists, an unreadable private key is an error
+  that names the file and leaves it untouched, and a missing or stale public key
+  is re-derived from the private key without changing the identity.
+- **pnpm lockfiles from the 5.x/6.0 era now name real packages in the SBOM.**
+  `parsePnpmLock` split package keys at the last `@`, which only understands
+  pnpm 9's `<name>@<version>` shape. Legacy keys (`/<name>/<version>`, peers as
+  `_<peer>@<ver>`) became fabricated names like `lodash/4.17.21`,
+  `@scope/thing/1.2.3` and `react-dom/18.2.0_react` inside the signed
+  bill-of-materials. The parser now derives name/version from the key shape
+  (verified against a real `lockfileVersion: 5.3` lockfile), so both generations
+  are named correctly.
+- **`verify --allowlist-file` is honored on its own.** The flag only took effect
+  when `--allowlist` was also passed; alone, it silently loaded nothing and the
+  artifact was refused with a plain `no-signature` reason, hiding the
+  misconfiguration. An explicit `--allowlist-file` now enables the allowlist
+  path (and the flag help says so).
+
+### Changed
+- **`MANIFEST_FILENAME` names the file the tool actually writes.** The exported
+  constant said `attestload.manifest.json`, a path nothing reads or writes,
+  while `attest` writes `.attestload/attestation.json`. From the public barrel
+  it pointed consumers at a nonexistent artifact. It now carries the real
+  relative path, with a regression tying it to `attestationPath()`.
+
 ## [0.15.0] - 2026-11-04
 
 A trust-boundary + provenance-truthfulness release. Two security/honesty fixes,
@@ -363,7 +404,8 @@ unsigned or tampered.
 - Programmatic API (`import { verify, attest, guardLoad } from "attestload"`) for
   embedding the gate in a coding agent's skill-loading path.
 
-[Unreleased]: https://github.com/SuperMarioYL/attestload/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/SuperMarioYL/attestload/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/SuperMarioYL/attestload/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/SuperMarioYL/attestload/compare/v0.14.0...v0.15.0
 [0.5.0]: https://github.com/SuperMarioYL/attestload/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/SuperMarioYL/attestload/compare/v0.3.0...v0.4.0
